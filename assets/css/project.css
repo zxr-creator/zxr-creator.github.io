@@ -1,0 +1,67 @@
+/* project pages (blog/*.html for ongoing projects): long-form layout on top of style.css */
+
+.post { max-width: 740px; margin: 0 auto; padding: 72px var(--gutter) 40px; }
+.post__meta { font-family: var(--mono); font-size: 13px; color: var(--ink-3); margin-bottom: 18px; }
+.post__meta a { color: var(--ink-3); text-decoration: none; }
+.post__meta a:hover { color: var(--accent); }
+.post h1 { font-size: clamp(32px, 5vw, 46px); letter-spacing: -0.04em; margin-bottom: 16px; }
+.post__lede { font-size: 19px; line-height: 1.6; color: var(--ink-2); margin-bottom: 18px; }
+.post__by { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 14.5px; color: var(--ink-3); margin-bottom: 32px; }
+.post__by b { color: var(--ink); font-weight: 600; }
+.post h2 { font-size: 26px; margin: 56px 0 16px; }
+.post h3 { font-size: 18px; margin: 32px 0 10px; letter-spacing: -0.02em; }
+.post p { margin: 0 0 18px; color: var(--ink-2); }
+.post p strong, .post li strong { color: var(--ink); }
+.post ul.list, .post ol.steps { margin: 0 0 18px; padding-left: 0; }
+.post ul.list li { position: relative; padding-left: 20px; margin-bottom: 8px; color: var(--ink-2); }
+.post ul.list li::before { content: "—"; position: absolute; left: 0; color: var(--dim); }
+.post ol.steps { counter-reset: step; }
+.post ol.steps li { position: relative; padding-left: 34px; margin-bottom: 12px; color: var(--ink-2); counter-increment: step; }
+.post ol.steps li::before {
+  content: counter(step); position: absolute; left: 0; top: 2px;
+  width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+  font-family: var(--mono); font-size: 12px; color: var(--accent-ink); background: var(--accent);
+}
+.post code { font-family: var(--mono); font-size: 0.88em; background: var(--surface-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.post .num { font-family: var(--mono); color: var(--accent); margin-right: 8px; }
+
+.tldr { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); padding: 18px 22px; margin: 0 0 8px; }
+.tldr .kicker { margin-bottom: 8px; color: var(--accent); }
+.tldr p { margin: 0 0 10px; color: var(--ink-2); font-size: 16px; }
+.tldr p:last-child { margin-bottom: 0; }
+
+/* figures may run wider than the text column so their labels stay legible */
+figure.fig { margin: 36px 0 40px; }
+figure.fig--wide { position: relative; left: 50%; transform: translateX(-50%); width: min(1040px, calc(100vw - 2 * var(--gutter))); }
+figure.fig .frame { display: block; border: 1px solid var(--line); border-radius: var(--radius); background: #ffffff; padding: 16px; }
+figure.fig img { display: block; width: 100%; height: auto; }
+figure.fig figcaption { font-size: 14px; line-height: 1.55; color: var(--ink-3); margin-top: 10px; max-width: 740px; }
+figure.fig--wide figcaption { margin-left: auto; margin-right: auto; }
+figure.fig figcaption b { color: var(--ink-2); font-weight: 600; }
+
+.tbl-wrap { overflow-x: auto; margin: 8px 0 10px; border: 1px solid var(--line); border-radius: 10px; }
+table.tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tbl th, .tbl td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; color: var(--ink-2); white-space: nowrap; }
+.tbl tr:last-child td { border-bottom: 0; }
+.tbl th { color: var(--ink); font-weight: 600; background: var(--surface-2); font-size: 13px; }
+.tbl td.n, .tbl th.n { text-align: right; font-family: var(--mono); font-size: 13px; }
+.tbl .ours { color: var(--accent); font-weight: 600; }
+.tbl .sub { color: var(--ink-3); font-weight: 400; }
+.tbl-cap { font-size: 14px; line-height: 1.55; color: var(--ink-3); margin: 0 0 26px !important; }
+.tbl-cap b { color: var(--ink-2); font-weight: 600; }
+
+.callout { border-left: 2px solid var(--accent); padding: 4px 0 4px 16px; margin: 24px 0; }
+.callout p { margin: 0; color: var(--ink); }
+.note { border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent); background: color-mix(in srgb, var(--amber) 7%, #ffffff); border-radius: 10px; padding: 14px 18px; margin: 0 0 24px; }
+.note p { margin: 0; font-size: 15px; color: var(--ink-2); }
+.endnote { font-size: 14px; color: var(--ink-3); border-top: 1px solid var(--line); margin-top: 48px; padding-top: 18px; }
+.endnote p { color: var(--ink-3); }
+
+@media (max-width: 720px) {
+  .post { padding-top: 48px; }
+  figure.fig .frame { padding: 8px; }
+}
+
+.tbl td.l { white-space: normal; min-width: 220px; }
+.tbl th .sub { display: block; font-family: var(--mono); font-size: 11px; }
+.tbl-wrap--wide { position: relative; left: 50%; transform: translateX(-50%); width: min(900px, calc(100vw - 2 * var(--gutter))); }
