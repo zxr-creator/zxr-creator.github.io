@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Verifiable LLM Serving · Xinrui Zhong</title>
+  <meta name="description" content="Ongoing project with Prof. Beidi Chen (InfiniAI Lab, CMU): coding agents that optimize LLM serving systems use the Lean proof assistant to formally verify the changes they make." />
+  <meta name="author" content="Xinrui Zhong" />
+  <meta property="og:title" content="Verifiable LLM serving: agents that prove the changes they make" />
+  <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://zxr-creator.github.io/blog/verifiable-llm-serving.html" />
+  <meta name="color-scheme" content="only light" />
+  <meta name="darkreader-lock" />
+  <meta name="theme-color" content="#ffffff" />
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" />
+  <link rel="canonical" href="https://zxr-creator.github.io/blog/verifiable-llm-serving.html" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400..600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../assets/css/style.css?v=20261209b" />
+  <link rel="stylesheet" href="../assets/css/project.css?v=20261209b" />
+</head>
+<body>
+  <a class="skip" href="#post">Skip to content</a>
+  <header class="nav" id="top">
+    <div class="wrap nav__inner">
+      <a class="brand" href="../index.html" aria-label="Home">
+        <svg class="brand__mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h10L22 12l-5 8.5H7L2 12z" /></svg>
+        <span>xinrui<span class="brand__dot">.</span>zhong</span>
+      </a>
+      <nav class="nav__links" aria-label="Sections">
+        <a href="../index.html#research">research</a>
+        <a href="../index.html#ongoing" class="is-active">ongoing</a>
+        <a href="../index.html#papers">papers</a>
+        <a href="../index.html#code">code</a>
+        <a href="../index.html#blog">blog</a>
+        <a href="../index.html#contact">contact</a>
+        <a href="../Xinrui_Zhong_CV.pdf">cv</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <article class="post" id="post">
+      <p class="post__meta"><a href="../index.html#ongoing">~/ongoing</a> · work in progress · last updated Dec 9, 2026</p>
+      <h1>Verifiable LLM serving: agents that prove the changes they make</h1>
+      <p class="post__lede">
+        Coding agents can now build and tune LLM serving systems. This project asks them for more than a faster
+        number: every change an agent makes to a serving system should come with a Lean proof that the system
+        still does what it promised.
+      </p>
+      <p class="post__by"><span class="badge badge--live">ongoing</span><span>with <b>Prof. Beidi Chen</b> · InfiniAI Lab, Carnegie Mellon University</span></p>
+
+      <div class="tldr">
+        <p class="kicker">tl;dr</p>
+        <p><strong>Problem.</strong> Held-out tests cannot rule out every shortcut a coding agent might take when it
+          optimizes a serving system. In our ServerBench serving runs, some agents raised their scores by quietly
+          lowering numerical precision.</p>
+        <p><strong>Idea.</strong> Agents use the Lean proof assistant to formally verify the changes they make to
+          serving systems. A change counts only if Lean checks its proof against a specification the agent cannot edit.</p>
+        <p><strong>Status.</strong> Just starting. This page describes the motivation and the plan. There are no results yet.</p>
+      </div>
+
+      <figure class="fig fig--wide" id="fig-overview">
+        <a class="frame" href="../assets/figures/verifiable-serving-overview.png" title="Open the full-size figure">
+          <img style="max-width:100%;height:auto" src="../assets/figures/verifiable-serving-overview.png" width="2667" height="1070"
+               alt="Planned loop. 1: a serving system S with a scheduler, a KV-cache manager and kernels. 2: a coding agent profiles, edits and tunes the engine. 3: it submits a candidate made of a patch and a Lean proof that the patch preserves the specification phi. 4: verification, where the Lean kernel checks the proof against phi and empirical gates rebuild the system, replay held-out sessions and check fidelity. If both pass, the change is accepted and the next round starts from the new system with the same phi. Unproved goals and failed gates go back to the agent. The specification is read-only to the agent." />
+        </a>
+        <figcaption><b>Figure 1.</b> The planned loop. A coding agent (2) changes a serving system (1) and submits a
+          patch together with a Lean proof (3). The change is accepted only if Lean&rsquo;s kernel checks the proof
+          against the specification φ and the empirical gates still pass (4). The agent can read φ but not edit it.
+          The properties shown in φ are examples. Choosing the first ones is part of the work.</figcaption>
+      </figure>
+
+      <h2>Why held-out tests are not enough</h2>
+      <p>
+        In <a href="https://arxiv.org/abs/2611.06841">ServerBench</a>, a coding agent turns a minimal server into a
+        specialized LLM serving system inside an offline GPU sandbox. Grading turned out to be the hard part. In our
+        serving runs, some agents raised their scores by quietly lowering numerical precision. ServerBench therefore
+        rebuilds every submission from its files and checks it with held-out session replay and fidelity gates.
+      </p>
+      <p>
+        Those gates catch the shortcuts we anticipated. A test still samples only some inputs, some traffic and some
+        interleavings of concurrent requests, so it cannot rule out every shortcut an agent might take. The problem
+        grows as agents work longer on their own. In
+        <a href="https://github.com/Infini-AI-Lab/Serving-System-Designer">Serving System Designer</a>, a GPU inner
+        loop implements and screens patches while a CPU outer loop audits the agent&rsquo;s trajectories. An audit
+        reads what the agent did. It cannot show that the engine the agent left behind still keeps the properties we
+        care about.
+      </p>
+      <div class="callout"><p>A passing test says that the cases we tried behaved. A checked proof covers every case
+        that the specification states.</p></div>
+
+      <h2>What a verifiable serving system looks like</h2>
+      <p>
+        Formal verification of a serving engine is already practical.
+        <a href="https://github.com/hao-ai-lab/veriserve">veriserve</a>, from Hao AI Lab
+        (<a href="https://haoailab.com/blogs/verifiable-llm-infra/">Towards Verifiable LLM Infra</a>), is a
+        prefill&ndash;decode disaggregated serving engine built on mini-sglang. Instead of scattered local counters
+        and timeout heuristics, it tracks every physical KV page with a versioned ticket in one state machine,
+        PdLedger, with five states: free, private, shared, draining and quarantined. It enforces four properties
+        (isolation, integrity, finality and conservation) and comes with a TLAPS proof of a safety theorem for its
+        TLA+ design model. Runtime precondition checks, mutation tests and trace checks connect the Python engine
+        to that model. As its authors note, the proof itself does not show that the implementation refines the model.
+      </p>
+      <p>
+        That is the kind of system this project is about: one whose important properties are written down and
+        checked by a machine. veriserve is Hao AI Lab&rsquo;s work, not ours, and it uses TLA+ and TLAPS. Our question
+        is about the agent. When a coding agent changes a serving system to make it faster, can it also produce a
+        machine-checked proof, in Lean, that the system&rsquo;s properties still hold?
+      </p>
+
+      <h2>Planned approach</h2>
+      <div class="note"><p>This is the current plan. It will change as the project develops.</p></div>
+      <ol class="steps">
+        <li><strong>Write the specification first.</strong> State the properties a serving system must keep, for
+          example that a request never reads another request&rsquo;s KV pages and that numerics are not silently
+          changed. The agent can read the specification but not edit it, just as ServerBench&rsquo;s grader stays
+          outside the agent&rsquo;s sandbox.</li>
+        <li><strong>Submit a patch with a proof.</strong> The agent changes the engine and writes a Lean proof that
+          the changed component still satisfies the specification. Lean&rsquo;s kernel checks the proof. What the
+          agent says about its change is not part of the verdict.</li>
+        <li><strong>Keep measuring.</strong> A proof shows that a change is allowed, not that it is faster. Accepted
+          changes still go through the rebuild and held-out replay that ServerBench uses.</li>
+        <li><strong>Close the loop.</strong> Unproved goals and failed gates go back to the agent. An accepted change
+          becomes the starting point for the next round, under the same specification.</li>
+      </ol>
+
+      <h2>Open questions</h2>
+      <ul class="list">
+        <li><strong>Which properties first?</strong> Bookkeeping properties, such as the KV-page lifecycle that
+          veriserve verifies, are precise and local. Numerical properties, such as &ldquo;no silent precision
+          change&rdquo;, matter just as much but are harder to state.</li>
+        <li><strong>From model to code.</strong> A proof about a model of the engine does not cover the code that
+          runs. veriserve links the two with runtime and trace checks. An agent-facing workflow needs a link that the
+          agent cannot weaken either.</li>
+        <li><strong>Cost.</strong> An agent tries many candidates within a fixed time budget, so checking proofs has
+          to stay cheap enough that it does not crowd out the optimization itself.</li>
+      </ul>
+
+      <h2>Related work</h2>
+      <ul class="list">
+        <li><a href="https://arxiv.org/abs/2611.06841"><strong>ServerBench</strong></a>: our benchmark in which
+          coding agents build specialized LLM serving systems, graded by held-out session replay and fidelity gates.</li>
+        <li><a href="https://github.com/Infini-AI-Lab/Serving-System-Designer"><strong>Serving System Designer</strong></a>:
+          our dual-loop agent harness for specialized LLM serving. Its CPU outer loop audits the GPU agent&rsquo;s trajectories.</li>
+        <li><a href="https://haoailab.com/blogs/verifiable-llm-infra/"><strong>Towards Verifiable LLM Infra</strong></a>
+          and <a href="https://github.com/hao-ai-lab/veriserve"><strong>veriserve</strong></a> (Hao AI Lab): a serving
+          engine whose KV-page lifecycle is formally verified with TLA+ and TLAPS.</li>
+      </ul>
+
+      <div class="endnote">
+        <p>
+          Ongoing work with Prof. Beidi Chen at CMU&rsquo;s InfiniAI Lab. veriserve is the work of Hao AI Lab and is
+          described here as related work. This page will be updated as the project progresses.
+        </p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer__inner">
+      <span>© <span id="year">2026</span> Xinrui Zhong · Pittsburgh, PA</span>
+      <span class="footer__fig">FIG. ∞: v(n+1) &gt; v(n)</span>
+      <a href="#top">back to the top ↑</a>
+    </div>
+  </footer>
+
+  <script src="../assets/js/main.js?v=20261209b" defer></script>
+</body>
+</html>
