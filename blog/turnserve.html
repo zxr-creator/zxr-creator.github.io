@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TurnServe · Xinrui Zhong</title>
+  <meta name="description" content="Ongoing project with Prof. Sihang Liu (University of Waterloo): TurnServe serves multi-turn image generation and editing by reusing each turn's KV cache, placing caches across GPU memory, host DRAM and SSD, and scheduling the cluster with a global MILP." />
+  <meta name="author" content="Xinrui Zhong" />
+  <meta property="og:title" content="TurnServe: serving multi-turn image generation and editing" />
+  <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://zxr-creator.github.io/blog/turnserve.html" />
+  <meta name="color-scheme" content="only light" />
+  <meta name="darkreader-lock" />
+  <meta name="theme-color" content="#ffffff" />
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" />
+  <link rel="canonical" href="https://zxr-creator.github.io/blog/turnserve.html" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400..600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../assets/css/style.css?v=20261209b" />
+  <link rel="stylesheet" href="../assets/css/project.css?v=20261209b" />
+</head>
+<body>
+  <a class="skip" href="#post">Skip to content</a>
+  <header class="nav" id="top">
+    <div class="wrap nav__inner">
+      <a class="brand" href="../index.html" aria-label="Home">
+        <svg class="brand__mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h10L22 12l-5 8.5H7L2 12z" /></svg>
+        <span>xinrui<span class="brand__dot">.</span>zhong</span>
+      </a>
+      <nav class="nav__links" aria-label="Sections">
+        <a href="../index.html#research">research</a>
+        <a href="../index.html#ongoing" class="is-active">ongoing</a>
+        <a href="../index.html#papers">papers</a>
+        <a href="../index.html#code">code</a>
+        <a href="../index.html#blog">blog</a>
+        <a href="../index.html#contact">contact</a>
+        <a href="../Xinrui_Zhong_CV.pdf">cv</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <article class="post" id="post">
+      <p class="post__meta"><a href="../index.html#ongoing">~/ongoing</a> · work in progress · last updated Dec 9, 2026</p>
+      <h1>TurnServe: serving multi-turn image generation and editing</h1>
+      <p class="post__lede">
+        People rarely edit an image only once. They generate it, look at it, and ask for another change. TurnServe
+        serves these sessions by keeping each turn&rsquo;s KV cache for the next edit, and by scheduling batches,
+        GPUs, cache moves and decoding across the whole cluster at once.
+      </p>
+      <p class="post__by"><span class="badge badge--live">ongoing</span><span>with <b>Prof. Sihang Liu</b> · University of Waterloo</span></p>
+
+      <div class="tldr">
+        <p class="kicker">tl;dr</p>
+        <p><strong>Problem.</strong> An edit changes only a masked region, so it can reuse the previous turn&rsquo;s
+          KV cache and recompute only the masked tokens. In a server, that cache has to survive the user&rsquo;s think
+          time while competing with other sessions for GPU memory.</p>
+        <p><strong>Approach.</strong> TurnServe predicts which sessions will return and uses that to place caches
+          across GPU memory, pinned host DRAM and SSD. A global MILP scheduler jointly chooses DiT batches, GPU
+          placement, cache placement and VAE decode placement across GPUs.</p>
+        <p><strong>Preliminary result.</strong> On two H200 GPUs, TurnServe met the latency deadline for 20.2 to 25.5
+          percentage points more requests than a per-GPU LRU baseline across four workloads, with lower P99 latency
+          in all four. Each result is one seed. The setup and caveats are <a href="#results">below</a>.</p>
+      </div>
+
+      <figure class="fig fig--wide" id="fig-overview">
+        <a class="frame" href="../assets/figures/turnserve-overview.png" title="Open the full-size figure">
+          <img style="max-width:100%;height:auto" src="../assets/figures/turnserve-overview.png" width="2667" height="1090"
+               alt="TurnServe overview. 1: multi-turn sessions; each edit recomputes only its masked tokens and reuses the previous turn's KV cache for the rest. 2: return prediction estimates whether a session will come back and how much of its next edit can reuse the cache. 3: a global MILP scheduler jointly chooses DiT batches with mixed resolutions, a GPU for each batch, cache placement and KV moves, and a GPU for each VAE decode. 4: two GPUs, each running DiT denoising and VAE decoding and holding KV caches, linked by NVLink, with pinned host DRAM and SSD as further cache tiers. The decoded image goes back to the user, and the next edit arrives after think time." />
+        </a>
+        <figcaption><b>Figure 1.</b> TurnServe overview. (1) A session starts with a generation and continues with
+          edits. An edit recomputes only its masked tokens and reuses the rest from the previous turn&rsquo;s KV cache.
+          (2) Return prediction estimates which caches are worth keeping. (3) A global MILP scheduler chooses DiT
+          batches, GPUs, cache placement and moves, and where each VAE decode runs. (4) Caches live in GPU memory,
+          pinned host DRAM or SSD. Two GPUs are shown, as in the measured setup.</figcaption>
+      </figure>
+
+      <h2>Motivation</h2>
+      <p>
+        In multi-turn image editing, a session starts with a generation and continues with edits. Each edit is
+        conditioned on the previous image and a mask.
+        <a href="https://home.cse.ust.hk/~weiwa/papers/flashPS-eurosys26.pdf">FlashPS</a> (EuroSys &rsquo;26) showed
+        that an edit can reuse the cached activations of the unmasked tokens and compute only the masked region.
+        TurnServe builds on that idea. FlashPS is not our work.
+      </p>
+      <p>
+        Reuse moves the hard part into serving. The cache for one turn is useful only if it is still available when the
+        next turn arrives, after the user has looked at the image and decided what to change. The cache is kept for
+        every denoising step and layer, so GPU memory cannot hold every session&rsquo;s cache at once. Every request
+        also passes through two stages that share the GPUs: DiT denoising, then VAE decoding. A simple server
+        dispatches work in arrival order, evicts the least recently used cache on each GPU, and decodes each image on
+        the GPU that produced it. That is our LRU baseline.
+      </p>
+
+      <h2>Approach</h2>
+      <ol class="steps">
+        <li><strong>Reuse across turns.</strong> A packed FLUX.1 executor runs one DiT batch that mixes generations
+          and cached edits at different resolutions. An edit computes only its masked tokens against the cached K/V
+          of all image tokens, and the result becomes the next turn&rsquo;s cache.</li>
+        <li><strong>Return prediction and tiered placement.</strong> TurnServe estimates whether a session will come
+          back and how much of its next edit can reuse the cache. Together with transfer costs, that estimate decides
+          which caches stay in GPU memory and which move to pinned host DRAM or SSD. An idle cache that would
+          otherwise spill to host memory can use spare memory on a peer GPU.</li>
+        <li><strong>Global MILP scheduling.</strong> A mixed-integer linear program chooses batches, GPUs and the KV
+          moves needed to run them. It can schedule independent work while a cache is moving. Its costs come from
+          profiling the GPUs and are refit from the batches actually served.</li>
+        <li><strong>Decode placement.</strong> The full scheduler also chooses which GPU decodes each image, and it
+          can regroup same-resolution outputs from different GPUs into one VAE batch. Its hardware evaluation is
+          still in progress (see below).</li>
+      </ol>
+
+      <h2 id="results">Preliminary results</h2>
+      <div class="note"><p><strong>Preliminary.</strong> These are single-seed measurements from an evaluation that
+        is still running. They will change as the system and the evaluation mature.</p></div>
+
+      <h3>Setup</h3>
+      <ul class="list">
+        <li><strong>Hardware.</strong> Two NVIDIA H200 NVL GPUs, measured end to end on the GPUs (not simulated).</li>
+        <li><strong>Model.</strong> The FLUX.1 architecture with randomly initialized weights and four denoising
+          steps per image. Kernel times and memory do not depend on the weights, so these runs measure serving
+          latency, not image quality.</li>
+        <li><strong>Workloads.</strong> Edit sessions scripted from MagicBrush and ImgEdit 5R (multi-round). Session
+          starts replay the gaps between generation jobs in a public
+          <a href="https://huggingface.co/datasets/vivym/midjourney-messages">Midjourney trace</a>, rescaled to the
+          stated request rate. New sessions arrive for 600 seconds, each edit follows the previous image after 60
+          seconds, and every session runs to completion.</li>
+        <li><strong>Deadline (SLO).</strong> A request is on time if its image is decoded within 5&times; its time on
+          an idle system.</li>
+        <li><strong>Cache memory.</strong> Up to 96 GiB of pinned host DRAM and 200 GiB of SSD.</li>
+        <li><strong>Scope.</strong> In these runs, each image is decoded on the GPU that produced it. &ldquo;TurnServe&rdquo;
+          below therefore means return prediction, tiered placement and global MILP scheduling, without cross-GPU
+          decode placement.</li>
+        <li><strong>Seeds.</strong> One traffic seed per result, so the tables have no error bars.</li>
+      </ul>
+
+      <h3>End to end</h3>
+      <div class="tbl-wrap tbl-wrap--wide">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>Workload</th>
+              <th class="n">Requests</th>
+              <th class="n">SLO met <span class="sub">LRU → TurnServe</span></th>
+              <th class="n">Gain</th>
+              <th class="n">P99 (s) <span class="sub">LRU → TurnServe</span></th>
+              <th class="n">Mean (s) <span class="sub">LRU → TurnServe</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>MagicBrush, 3.75 req/s</td><td class="n">2,253</td><td class="n">59.6% → <span class="ours">84.8%</span></td><td class="n ours">+25.2 pp</td><td class="n">6.03 → <span class="ours">3.89</span></td><td class="n">1.54 → <span class="ours">0.86</span></td></tr>
+            <tr><td>MagicBrush, 4 req/s</td><td class="n">2,402</td><td class="n">52.3% → <span class="ours">77.8%</span></td><td class="n ours">+25.5 pp</td><td class="n">15.34 → <span class="ours">12.05</span></td><td class="n">2.69 → <span class="ours">1.59</span></td></tr>
+            <tr><td>ImgEdit 5R, 4.25 req/s</td><td class="n">2,550</td><td class="n">63.9% → <span class="ours">84.1%</span></td><td class="n ours">+20.2 pp</td><td class="n">5.88 → <span class="ours">5.14</span></td><td class="n">1.32 → <span class="ours">0.83</span></td></tr>
+            <tr><td>ImgEdit 5R, 4.5 req/s</td><td class="n">2,700</td><td class="n">56.4% → <span class="ours">77.1%</span></td><td class="n ours">+20.7 pp</td><td class="n">5.50 → <span class="ours">4.65</span></td><td class="n">1.52 → <span class="ours">0.96</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="tbl-cap"><b>Table 1.</b> Per-GPU LRU baseline against TurnServe on two H200 GPUs. SLO met is the share
+        of requests decoded within their deadline (higher is better). P99 and mean are request latency in seconds
+        (lower is better). The request rate is the total for the two GPUs. One seed per row.</p>
+
+      <h3>Where the gain comes from</h3>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>Configuration (each row adds one part)</th>
+              <th class="n">MagicBrush <span class="sub">SLO · P99 s</span></th>
+              <th class="n">ImgEdit 5R <span class="sub">SLO · P99 s</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td class="l">LRU baseline</td><td class="n">52.3% · 15.34</td><td class="n">56.4% · 5.50</td></tr>
+            <tr><td class="l">+ predictive placement over pooled GPU, host and SSD caches</td><td class="n">71.3% · 13.24</td><td class="n">69.8% · 5.60</td></tr>
+            <tr><td class="l">+ global MILP scheduling (TurnServe as measured)</td><td class="n ours">77.8% · 12.05</td><td class="n ours">77.1% · 4.65</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="tbl-cap"><b>Table 2.</b> Cumulative breakdown on two H200 GPUs at the higher request rate of each
+        dataset (MagicBrush 4 req/s, ImgEdit 5R 4.5 req/s). One seed per row.</p>
+      <p>
+        At these loads, return prediction and tiered placement account for most of the gain in deadlines met. Adding
+        global MILP scheduling raises it further and brings P99 latency down. Placement alone raised P99 slightly on
+        ImgEdit 5R (5.50 to 5.60 s).
+      </p>
+
+      <h3>What these numbers do not show yet</h3>
+      <ul class="list">
+        <li><strong>Run-to-run variation.</strong> Each cell is one seed on one machine.</li>
+        <li><strong>Image quality.</strong> The weights are random, so only latency is measured.</li>
+        <li><strong>Cross-GPU decode placement.</strong> The release evaluation that adds it was still in progress at
+          its last report (Dec 3, 2026), with 4 of 22 physical runs validated, so it is not reported here.</li>
+        <li><strong>Larger clusters.</strong> Results for 4 and 8 GPUs exist only in simulation so far and are not
+          reported here.</li>
+      </ul>
+
+      <h2>Built on</h2>
+      <ul class="list">
+        <li><a href="https://home.cse.ust.hk/~weiwa/papers/flashPS-eurosys26.pdf"><strong>FlashPS</strong></a>
+          (EuroSys &rsquo;26): mask-aware caching for generative image editing. TurnServe builds on its per-edit cache
+          reuse. FlashPS is not our work.</li>
+        <li><strong>MagicBrush</strong> and <strong>ImgEdit</strong>: the edit datasets that script the sessions.</li>
+        <li><a href="https://huggingface.co/datasets/vivym/midjourney-messages"><strong>vivym/midjourney-messages</strong></a>:
+          the source of the arrival gaps. Only the gaps are used, with no prompts or user ids.</li>
+      </ul>
+
+      <div class="endnote">
+        <p>
+          Ongoing work with Prof. Sihang Liu at the University of Waterloo. All numbers on this page come from the
+          two-GPU hardware runs in TurnServe&rsquo;s serving report (Dec 8, 2026). The same report&rsquo;s simulated
+          4- and 8-GPU results are not shown.
+        </p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer__inner">
+      <span>© <span id="year">2026</span> Xinrui Zhong · Pittsburgh, PA</span>
+      <span class="footer__fig">FIG. ∞: v(n+1) &gt; v(n)</span>
+      <a href="#top">back to the top ↑</a>
+    </div>
+  </footer>
+
+  <script src="../assets/js/main.js?v=20261209b" defer></script>
+</body>
+</html>
